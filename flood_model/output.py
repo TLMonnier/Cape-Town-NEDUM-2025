@@ -177,6 +177,11 @@ param = {**config.PARAM, **SCEN["param"]}
 p, inputs = data.prepare_inputs(param)
 y_bar = inputs["average_income"]                  # ȳ_i, rands/year
 alpha, q0 = p["alpha"], p["q0"]
+# Expected income before commuting costs by place of residence (transport
+# model, 2011; job centres pay different wages), (groups, cells): the mean
+# income of the welfare tables' benchmark column (user, 2026-11-26)
+GROSS_INCOME = np.nan_to_num(np.load(
+    config.DATA / "precalculated_transport" / "GRID_averageIncome_0.npy"))
 
 ## GEOGRAPHY: cell centroids in longitude / latitude, and a simple 2D
 ## basemap (municipality and urban footprint)
@@ -770,40 +775,53 @@ DROPPED = {
     "scenarios_map_rents_informal_settlements",
     "scenarios_bars_households_by_housing_type",
     "table_pairwise_interactions", "table_pairwise_interactions_exante",
+    # User, 2026-11-26: former Tables A.3 (data price regression) and A.5
+    # (benchmark damages above 5 cm/year)
+    "table_price_regression_formal_private_data",
+    "table_damages_exposure_benchmark_above_5cm",
 }
 # (section, subsection, sub-subsection, ordered stems); ex-ante outputs are
 # placed automatically (placement)
 LAYOUT = [
+    # User, 2026-11-26: benchmark equilibrium table and rent regressions
+    # (former Table A.4) in the main body; cumulative exposure figures after
+    # the exposure histogram; EV diamonds after the welfare table; former
+    # sub-subsections "Housing prices and flood risks in the data" and
+    # "Most exposed households" emptied (their tables are dropped)
     ("main", "City structure and flood risks", None,
-     ["map_households", "map_damages_by_housing_type",
-      "map_damages_and_damages_paid_by_housing_type"]),
+     ["map_households", "table_equilibrium_benchmark",
+      "map_damages_by_housing_type",
+      "map_damages_and_damages_paid_by_housing_type",
+      "table_rent_regressions_by_housing_type"]),
     ("main", "Exposure and damages across flood depth", None,
-     ["dist_households_over_depth", "dist_damages_paid_over_depth",
-      "table_damages_exposure_benchmark"]),
+     ["dist_households_over_depth", "dist_households_cumulative_over_depth",
+      "dist_households_cumulative_over_depth_aggregate",
+      "dist_damages_paid_over_depth", "table_damages_exposure_benchmark"]),
     ("main", "Policy scenarios: damages, exposure and welfare", None,
-     ["table_scenario_summary", "table_welfare_exposed"]),
+     ["table_scenario_summary", "table_welfare_exposed",
+      "scenarios_diamonds_ev_by_group", "scenarios_diamonds_ev_by_scenario"]),
     ("appendix", "Data and model", "Income groups and housing types",
      ["table_income_groups", "table_model_assumptions"]),
     ("appendix", "Data and model", "Spatial inputs",
      ["map_jobs_by_income_group_over_households",
       "map_land_availability_by_housing_type", "map_amenity_index",
       "map_income_net_of_commuting_by_income_group"]),
-    ("appendix", "Data and model", "Housing prices and flood risks in the data",
-     ["table_price_regression_formal_private_data"]),
     ("appendix", "Benchmark equilibrium", "Rents and flood risks",
-     ["map_rents_by_housing_type", "table_rent_regressions_by_housing_type"]),
+     ["map_rents_by_housing_type", "table_rent_regressions_scenarios"]),
     ("appendix", "Benchmark equilibrium", "Self-protection of informal "
                                           "settlers",
-     ["map_self_protection", "dist_self_protection_over_depth"]),
-    ("appendix", "Benchmark equilibrium", "Most exposed households",
-     ["table_damages_exposure_benchmark_above_5cm"]),
+     ["map_self_protection", "dist_self_protection_over_depth",
+      "dist_damages_paid_over_depth_informal_settlements_self_protection"]),
     ("appendix", "Policy scenarios", "Damages and exposure by income group "
                                      "and housing type",
      ["table_damages_exposure_scenarios",
       "scenarios_bars_damages_by_housing_type",
       "scenarios_bars_damages_paid_by_housing_type"]),
     ("appendix", "Policy scenarios", "Distributions across flood depth",
-     ["scenarios_dist_households_over_depth",
+     ["scenarios_cumulative_households_over_depth_low_income",
+      "scenarios_cumulative_households_over_depth",
+      "scenarios_cumulative_households_over_depth_all",
+      "scenarios_dist_households_over_depth",
       "scenarios_dist_households_over_depth_low_income",
       "scenarios_dist_damages_paid_over_depth",
       "scenarios_dist_damages_paid_over_depth_low_income",
@@ -813,7 +831,8 @@ LAYOUT = [
      ["table_welfare", "table_welfare_most_exposed"]),
     ("appendix", "Policy scenarios", "Policy interactions: Shapley "
                                      "decompositions",
-     ["table_shapley_utility", "table_shapley_ev"]),
+     ["table_shapley_damages_exposure", "table_shapley_utility",
+      "table_shapley_ev"]),
     ("online", "Policy scenarios: maps", "Damages",
      ["scenarios_map_damages_by_housing_type"]
      + [f"scenarios_map_damages_{t}" for t in
@@ -821,9 +840,8 @@ LAYOUT = [
          "formal_subsidised")]),
     ("online", "Policy scenarios: maps", "Self-protection",
      ["scenarios_map_self_protection"]),
-    ("online", "Policy scenarios: rent regressions and policy interactions",
-     "Rent regressions", ["table_rent_regressions_scenarios"]),
-    ("online", "Policy scenarios: rent regressions and policy interactions",
+    # Rent regressions by scenario moved to appendix A.2.1 (user, 2026-11-26)
+    ("online", "Policy scenarios: policy interactions",
      "Pairwise policy interactions", ["interaction_matrices"]),
 ]
 POSITION = {stem: (sec, sub, subsub, 1000 * k + j)
@@ -992,15 +1010,16 @@ def figure_set(stem, section, n, make, draw, finish=None, names=None,
 print("TABLES 1-2: DATA")
 
 
-def write_table(df, section, stem, fmt, doc=None, resize=True):
+def write_table(df, section, stem, fmt, doc=None, resize=True, rules=False):
     """Booktabs table (.tex) and Excel copy in <section>/tables; doc =
-    (order, subsection, caption, note) registers it for the PDF."""
+    (order, subsection, caption, note) registers it for the PDF; rules:
+    lines between blocks."""
     if stem in DROPPED:
         return
     section = section_of(stem, section, "table")
     path = folder(section, "tables")
     df.to_excel(path / f"{stem}.xlsx", float_format="%.4f")
-    latex_table(df, path / f"{stem}.tex", fmt)
+    latex_table(df, path / f"{stem}.tex", fmt, rules)
     PRODUCED.update({(path / f"{stem}.xlsx").resolve(),
                      (path / f"{stem}.tex").resolve()})
     if doc:
@@ -1015,25 +1034,28 @@ def esc(s):
             .replace("ȳ", r"$\bar{y}$").replace(">", r"$>$"))
 
 
-def latex_table(df, path, fmt):
+def latex_table(df, path, fmt, rules=False):
     """Write a booktabs tabular: df has a (block, row) MultiIndex, and
-    fmt(block, row, column, value) gives the cell text."""
+    fmt(block, row, column, value) gives the cell text. Blocks named "#..."
+    have no header (their rows are not indented); rules: \\midrule between
+    blocks instead of space."""
     cols = list(df.columns)
     lines = [r"\begin{tabular}{l" + "r" * len(cols) + "}", r"\toprule",
              " & ".join([""] + [esc(c) for c in cols]) + r" \\", r"\midrule"]
     for k, block in enumerate(df.index.get_level_values(0).unique()):
         if k:
-            lines.append(r"\addlinespace")
-        if block:
+            lines.append(r"\midrule" if rules else r"\addlinespace")
+        header = "" if str(block).startswith("#") else block
+        if header:
             lines.append(rf"\multicolumn{{{len(cols) + 1}}}{{l}}"
-                         rf"{{\textit{{{esc(block)}}}}} \\")
+                         rf"{{\textit{{{esc(header)}}}}} \\")
         for row, values in df.loc[block].iterrows():
             cells = [esc(fmt(block, row, c, v)) for c, v in zip(cols, values)]
             # Row labels with "\n" break over two lines
             label = (r"\makecell[l]{" + r"\\".join(
                 esc(part) for part in row.split("\n")) + "}"
                      if "\n" in row else esc(row))
-            lines.append((r"\quad " if block else "") + label + " & "
+            lines.append((r"\quad " if header else "") + label + " & "
                          + " & ".join(cells) + r" \\")
     lines += [r"\bottomrule", r"\end{tabular}"]
     Path(path).write_text("\n".join(lines), encoding="utf-8")
@@ -1999,6 +2021,261 @@ scen_dist_set("scenarios_dist_self_protection_over_depth", "appendix", [0],
                    "protected by sandbags, across expected flood depth."
                    + SCEN_DIST_NOTE, 0.75))
 
+## CUMULATIVE SHARES OF EXPOSED HOUSEHOLDS ACROSS DEPTH (user, 2026-11-26):
+## weighted empirical distribution functions of expected depth, over the
+## exposed households of each line (each line reaches 100%), step lines
+
+CUM_YLABEL = "Cumulative share of exposed\nhouseholds (%)"
+ALL_TYPES_LABEL, ALL_GROUPS_LABEL = "All housing types", "All income groups"
+
+
+def cumulative(d, types=(0, 1, 2, 3), groups=(0, 1, 2, 3)):
+    """(depths, cumulative %) of the exposed households of these housing
+    types and groups of d, from the exposure threshold to the deepest
+    bin; None without exposed households."""
+    depth = np.concatenate([DEPTH[t] for t in types])
+    w = np.concatenate([d["hh"][t][list(groups)].sum(0) * EXPOSED[t]
+                        for t in types])
+    ok = w > 0
+    if not ok.any():
+        return None
+    order = np.argsort(depth[ok])
+    x, cum = depth[ok][order], np.cumsum(w[ok][order])
+    return (np.r_[BINS[0], x, BINS[-1]],
+            np.r_[0, 100 * cum / cum[-1], 100])
+
+
+def cum_line(ax, d, color, types=(0, 1, 2, 3), groups=(0, 1, 2, 3), **kw):
+    c = cumulative(d, types, groups)
+    if c is not None:
+        ax.step(*c, where="post", color=color, linewidth=1.3, **kw)
+    return c is not None
+
+
+def style_cum(ax, title=None):
+    log_axis(ax, "x")
+    ax.set_xlim(BINS[0], BINS[-1])
+    ax.set_ylim(0, 100)
+    ax.set_xlabel(DEPTH_XLABEL)
+    ax.set_ylabel(CUM_YLABEL)
+    if title:
+        ax.set_title(title, pad=3)
+    style_axes(ax)
+    ax.grid(axis="x", color=GRID, linewidth=0.5)
+
+
+def plain_handles(colors, labels, styles=None, widths=None):
+    styles = styles or ["-"] * len(colors)
+    widths = widths or [1.3] * len(colors)
+    return [Line2D([], [], color=c, linestyle=s, linewidth=lw, label=l)
+            for c, l, s, lw in zip(colors, labels, styles, widths)]
+
+
+CUM_NOTE = ("Cumulative share of exposed households (expected depth above "
+            f"{EXPOSURE_THRESHOLD:g}\\,cm/year) whose expected flood depth "
+            "is at most the depth on the x axis, over the exposed households "
+            "of each line (each line reaches 100\\%); a line hidden under "
+            "the black one holds almost all the exposed households of its "
+            "panel. Expected flood depth "
+            "of each household's dwelling, before any protection "
+            "investment, log scale; per housing type, frequent pluvial "
+            "floods are drained in formal housing, backyards and RDP "
+            "premises.")
+
+
+# By income group, lines by housing type and over all of them (black)
+def draw_cum_groups(ax, k, vis):
+    for t in range(vis.get("types", 5)):
+        if t < 4:
+            cum_line(ax, B, HTYPE_COLORS[t], types=[t], groups=[k])
+        else:
+            cum_line(ax, B, INK, groups=[k], zorder=10)
+    style_cum(ax, INCGRPS[k])
+
+
+figure_set("dist_households_cumulative_over_depth", "main", 4, dist_figure,
+           draw_cum_groups,
+           lambda fig, axes, panels, vis: legend_above(
+               fig, plain_handles(HTYPE_COLORS + [INK],
+                                  HTYPES + [ALL_TYPES_LABEL]),
+               "Housing type"),
+           names=INCGRPS, builds=[("types", HTYPES + [ALL_TYPES_LABEL], 0)],
+           doc=(42, "Benchmark equilibrium",
+                "Cumulative share of exposed households across expected "
+                "flood depth, by income group",
+                CUM_NOTE + " One panel per income group, one line per "
+                "housing type where the group's exposed households live, "
+                "and all housing types together (black)." + " "
+                + BENCH_NOTE, 0.9))
+
+
+# All income groups by housing type, and all housing types by income group
+def draw_cum_aggregate(ax, k, vis):
+    if k == 0:
+        for t in range(4):
+            cum_line(ax, B, HTYPE_COLORS[t], types=[t])
+        colors, labels = HTYPE_COLORS, HTYPES
+        title, extra = "Housing type", ALL_TYPES_LABEL
+    else:
+        for i in range(4):
+            cum_line(ax, B, INCGRP_COLORS[i], groups=[i])
+        colors, labels = INCGRP_COLORS, INCGRPS
+        title, extra = "Income group", ALL_GROUPS_LABEL
+    cum_line(ax, B, INK, zorder=10)
+    style_cum(ax, ["All income groups, by housing type",
+                   "All housing types, by income group"][k])
+    leg = ax.legend(handles=plain_handles(colors + [INK], labels + [extra]),
+                    title=title, loc="lower right", fontsize=7.5,
+                    **WHITE_LEGEND)
+    leg.set_zorder(100)
+
+
+figure_set("dist_households_cumulative_over_depth_aggregate", "main", 2,
+           dist_figure, draw_cum_aggregate,
+           lambda fig, axes, panels, vis: fig.tight_layout(w_pad=2),
+           names=["by housing type", "by income group"],
+           doc=(43, "Benchmark equilibrium",
+                "Cumulative share of exposed households across expected "
+                "flood depth, all households",
+                CUM_NOTE + " Left: all income groups, one line per housing "
+                "type; right: all housing types, one line per income group; "
+                "black: all exposed households. " + BENCH_NOTE, 0.9))
+
+# Across scenarios (appendix): one line per scenario, benchmark in black on
+# top; low-income households by housing type, income groups, all households
+CUM_SCEN_NOTE = (" Benchmark and the four single-policy scenarios, one step "
+                 "line per scenario, the benchmark in black, drawn on top. "
+                 "Depth is measured before any protection investment, so "
+                 "the distributions only move with relocation.")
+
+
+def cum_scen_set(stem, panels, labels, caption, note):
+    """panels: [(types, groups)] of the cumulative shares across the
+    DIST_SCENARIOS."""
+
+    def draw(ax, k, vis):
+        types, groups = panels[k]
+        shown = DIST_SCENARIOS[:vis.get("scenarios", len(DIST_SCENARIOS))]
+        for s in shown[::-1]:                     # benchmark drawn on top
+            cum_line(ax, sim[s], SCEN_COLORS[s], types, groups,
+                     linestyle=SCEN_STYLES[s],
+                     zorder=20 if s == "benchmark" else 3)
+        style_cum(ax, labels[k])
+
+    def finish(fig, axes, idx, vis):
+        handles = plain_handles([SCEN_COLORS[s] for s in DIST_SCENARIOS],
+                                [SCEN_LABELS[s] for s in DIST_SCENARIOS],
+                                [SCEN_STYLES[s] for s in DIST_SCENARIOS])
+        legend_above(fig, handles, "Scenario", ncol=3 if len(axes) > 1
+                     else 2)
+
+    figure_set(stem, "appendix", len(panels), dist_figure, draw, finish,
+               names=labels if len(panels) > 1 else None,
+               builds=[("scenarios", [SCEN_LABELS[s] for s in DIST_SCENARIOS],
+                        1)],
+               doc=(85, "Policy scenarios", caption,
+                    note + CUM_SCEN_NOTE, 0.9 if len(panels) > 1 else 0.6))
+
+
+cum_scen_set("scenarios_cumulative_households_over_depth_low_income",
+             [([t], [0]) for t in LOW_TYPES], [HTYPES[t] for t in LOW_TYPES],
+             "Cumulative share of exposed low-income households across "
+             "expected flood depth, by housing type, by scenario",
+             CUM_NOTE + " Low-income households only, one panel per housing "
+             "type where they live.")
+cum_scen_set("scenarios_cumulative_households_over_depth",
+             [((0, 1, 2, 3), [i]) for i in range(4)], INCGRPS,
+             "Cumulative share of exposed households across expected flood "
+             "depth, by income group, by scenario",
+             CUM_NOTE + " One panel per income group, over all housing "
+             "types.")
+cum_scen_set("scenarios_cumulative_households_over_depth_all",
+             [((0, 1, 2, 3), (0, 1, 2, 3))], [None],
+             "Cumulative share of exposed households across expected flood "
+             "depth, all households, by scenario",
+             CUM_NOTE + " All exposed households.")
+
+## LOW-INCOME SETTLERS' DAMAGES PAID WITH AND WITHOUT SELF-PROTECTION
+## (user, 2026-11-26): the informal settlement line of the low-income panel
+## of the damages-paid figure, and the damages the same households would
+## pay without sandbags (same locations and consumption)
+
+
+def settler_damages_paid(d):
+    """(with, without) sandbags: mean damages paid per exposed low-income
+    settler by depth bin (% of the group's mean income; NaN without
+    settlers)."""
+    hh = np.zeros((4, N_CELLS))
+    hh[2] = d["hh"][2, 0]
+    with_sp = np.zeros((4, N_CELLS))
+    with_sp[2] = d["dmg_borne"][2, 0]
+    # Settlers' damages without sandbags, all groups of the cell, net of
+    # insurance like the damages they pay, scaled to the low-income share
+    s = ((SCEN["scenarios"][d["label"]].get("insurance_share") or 0)
+         if d["opts"]["subsid_insur"] else 0)
+    share = _share(d["hh"][2, 0], d["hh_type"][2])
+    without = np.zeros((4, N_CELLS))
+    without[2] = (1 - s) * np.nan_to_num(d["damages_informal_levels"][0]) \
+        * share
+    n = binned(hh)[2]
+    return tuple(np.where(n > 0, 100 * _share(binned(v)[2], n) / y_bar[0],
+                          np.nan) for v in (with_sp, without))
+
+
+# Check: damages at the chosen levels match the damages of the outputs
+_lv = np.nan_to_num(np.take_along_axis(
+    B["damages_informal_levels"], B["level"][None, :], 0)[0])
+assert np.allclose(_lv, B["dmg"][2].sum(0), rtol=1e-6, atol=1e-3), \
+    "settlers' damages by level do not match their damages"
+
+for view in VIEWS:
+    _with, _without = settler_damages_paid(SIM[view]["benchmark"])
+
+    def draw_settlers(ax, k, vis, w=_with, wo=_without):
+        connected(ax, CENTERS, positive(w), color=HTYPE_COLORS[2],
+                  zorder=4)
+        if vis.get("lines", 2) > 1:
+            # On top, hollow and larger: visible where the lines coincide
+            connected(ax, CENTERS, positive(wo), color=HTYPE_COLORS[2],
+                      linestyle="--", markerfacecolor="none", markersize=6.5,
+                      markeredgewidth=1.1, zorder=5)
+        set_ylim(ax, [positive(w), positive(wo)], log=True)
+        style_hist(ax, log_label("Damages paid per household\n"
+                                 "(% of mean income)"))
+
+    def finish_settlers(fig, axes, panels, vis):
+        fig.tight_layout()
+        handles = [Line2D([], [], color=HTYPE_COLORS[2], label=l, linestyle=s,
+                          markerfacecolor=f, **DIAMOND)
+                   for l, s, f in (("With self-protection (benchmark)", "-",
+                                    HTYPE_COLORS[2]),
+                                   ("Without self-protection (same "
+                                    "households)", "--", "none"))]
+        axes[0].legend(handles=handles, loc="upper left", fontsize=8,
+                       **WHITE_LEGEND)
+
+    figure_set("dist_damages_paid_over_depth_informal_settlements_self_"
+               "protection" + VIEW_SUFFIX[view], "appendix", 1, dist_figure,
+               draw_settlers, finish_settlers,
+               builds=[("lines", ["with", "without"], 1)],
+               doc=(72 + (view == "ante"), "Benchmark equilibrium",
+                    "Damages paid by low-income informal settlers across "
+                    "expected flood depth, with and without self-protection"
+                    + VIEW_CAPTION[view],
+                    "Informal settlement line of the low-income panel of "
+                    "Figure~\\ref{fig:dist_damages_paid_over_depth"
+                    + VIEW_SUFFIX[view] + "} (solid: with the sandbag levels "
+                    "they choose), and the damages the same households, at "
+                    "the same locations and consumption, would pay without "
+                    "sandbags (dashed, hollow diamonds; the two coincide in "
+                    "bins where no settler protects): mean damages paid per "
+                    "exposed "
+                    "low-income settler as a \\% of the group's mean income, "
+                    "connected diamonds at the centre of each depth bin with "
+                    "settlers. Sandbag costs (50 ZAR per level and year) are "
+                    "not included. " + DEPTH_NOTE + " Log y axis."
+                    + VIEW_NOTE[view], 0.6))
+
 ## HOUSEHOLDS ACROSS RENTS
 
 RENT_XLABEL = "Annual rent (ZAR/m²)"
@@ -2146,7 +2423,8 @@ def welfare(d, base, mask=None):
     utility in d of the low-income market households and of d's owners of
     units vacant in the base only (newcomers, whose utility is up to A(x)
     in accounting.ex_post)."""
-    res = {key: np.zeros(NR) for key in ("n", "n_d", "u", "du", "ev")}
+    res = {key: np.zeros(NR) for key in ("n", "n_d", "u", "du", "ev", "dmg",
+                                         "income")}
     M = 1 if mask is None else mask[:, None, :]
     newcomers = np.zeros_like(d["hh"])
     newcomers[3, 0] = d["hh"][3, 0] * (base["vacant"] & ~d["vacant"])
@@ -2159,6 +2437,13 @@ def welfare(d, base, mask=None):
         wb = base["hh"] * ROW_MASKS[r][:, :, None] * M
         ws = d["hh"] * ROW_MASKS[r][:, :, None] * M
         res["n"][r], res["n_d"][r] = wb.sum(), ws.sum()
+        # Mean damages paid per household of the row in d (rands/year), and
+        # mean income before commuting costs of its base households (user,
+        # 2026-11-26: specific to each housing type of the low-income group)
+        res["dmg"][r] = ((d["dmg_borne"] * ROW_MASKS[r][:, :, None] * M).sum()
+                         / ws.sum() if ws.sum() > 0 else np.nan)
+        res["income"][r] = ((wb * GROSS_INCOME[None]).sum() / wb.sum()
+                            if wb.sum() > 0 else np.nan)
         ub = mean_utility(base["ex_post_u_post"], wb)
         us = mean_utility(d["ex_post_u_post"], ws)
         res["u"][r], res["du"][r] = us, 100 * (us / ub - 1)
@@ -2310,12 +2595,18 @@ def targeted_share(d, label, sub):
     return 100 * (d["hh"] * target).sum() / d["hh"].sum()
 
 
+LOW_SUMMARY_KEYS = ("rel", "depth", "p90_rel", "p90_depth", "share")
+
+
 def summary_values(S, label, sub="exposed"):
     """Rows of the scenario summary (table 5) for scenario label of the
     view S, over all households (sub = "exposed") or the most exposed."""
     d, base = S[label], S["benchmark"]
     st = exposure_stats(d, [0, 1, 2, 3], [0, 1, 2, 3], sub)
     out = {key: st[key] for _, key, _ in stat_rows(sub)}
+    # Low-income households only (third panel of the summary table)
+    low = exposure_stats(d, [0, 1, 2, 3], [0], sub)
+    out.update({f"low|{key}": low[key] for key in LOW_SUMMARY_KEYS})
     mask = SUBSAMPLES[sub]
     out["protected"] = settler_shares(d, mask)[0]
     cost = public_cost(d, None if sub == "exposed" else mask)
@@ -2402,6 +2693,103 @@ def damage_note(sub):
                                     coverage=coverage)
 
 
+## BENCHMARK EQUILIBRIUM BY INCOME GROUP (user, 2026-11-26): ex-ante
+## (equilibrium) values in the benchmark, low-income households split into
+## RDP beneficiaries and the others; dashes for values ruled out by the
+## model's assumptions or not available
+
+EQ_COLS = {"Low income, non-RDP": ([0, 1, 2], 0),
+           "Low income, RDP": ([3], 0),
+           "Mid-low income": ([0, 1, 2, 3], 1),
+           "Mid-high income": ([0, 1, 2, 3], 2),
+           "High income": ([0, 1, 2, 3], 3)}
+# Housing types open to each column (config: backyards and settlements for
+# groups 1-2 only, RDP housing for RDP beneficiaries only)
+EQ_ALLOWED = {"Low income, non-RDP": [0, 1, 2], "Low income, RDP": [3],
+              "Mid-low income": [0, 1, 2], "Mid-high income": [0],
+              "High income": [0]}
+CELL_KM2 = 0.25
+
+
+def equilibrium_table(d):
+    """Benchmark equilibrium by column of EQ_COLS (household-weighted
+    means): utility, households by housing type, rent, dwelling size,
+    backyard use (RDP owners), density of the cells lived in, income net of
+    commuting costs."""
+    mu = np.nan_to_num(d["housing_supply"][1]) / 1e6     # rented-out share
+    density = d["hh"].sum((0, 1)) / CELL_KM2             # households/km2
+    u_eq = d["ex_post_u"].copy()                          # equilibrium
+    u_eq[3, 0] = u_eq[3, 0] * inputs["amenities"]         # RDP: with A(x)
+    rows = {}
+    for col, (types, i) in EQ_COLS.items():
+        w = np.zeros_like(d["hh"])
+        w[types, i] = d["hh"][types, i]
+        n = w.sum()
+        wc = w.sum((0, 1))                                # by cell
+        rdp = types == [3]
+
+        def mean(v, weights=w):
+            return np.sum(weights * np.nan_to_num(v)) / weights.sum() \
+                if weights.sum() > 0 else np.nan
+
+        rows.setdefault(("Utility", "Mean utility"), {})[col] = mean(u_eq)
+        for t in range(4):
+            rows.setdefault(("Households by housing type", HTYPES[t]), {})[
+                col] = w[t].sum() if t in EQ_ALLOWED[col] else np.nan
+        rows.setdefault(("Households by housing type", "All housing types"),
+                        {})[col] = n
+        rented = np.zeros_like(w)
+        rented[:3] = w[:3]
+        cons = d["consumption"][:, None, :]
+        rows.setdefault(("Housing", "Mean rent (ZAR/m²/year)"), {})[col] = (
+            np.nan if rdp else mean(d["rent_clean"][:, None, :], rented))
+        rows.setdefault(("Housing", "Mean dwelling size (m²)"), {})[col] = (
+            p["RDP_size"] if rdp else mean(cons))
+        rows.setdefault(("Housing", "Backyard space, RDP (m²)"), {})[
+            col] = p["backyard_size"] if rdp else np.nan
+        rows.setdefault(("Housing", "Share of backyard rented out, RDP (%)"),
+                        {})[col] = (mean(100 * mu[None, None, :]) if rdp
+                                    else np.nan)
+        rows.setdefault(("Location", "Density of the cells lived in "
+                                     "(households/km²)"), {})[col] = (
+            np.sum(wc * density) / n)
+        rows.setdefault(("Location", "Income net of commuting costs "
+                                     "(ZAR/year)"), {})[col] = (
+            np.sum(wc * d["net_income"][i]) / n)
+    return pd.DataFrame(rows).T[list(EQ_COLS)]
+
+
+def fmt_equilibrium(block, row, c, v):
+    if "(%)" in row or "rent" in row or "size" in row or "space" in row:
+        return _num(v, 1)
+    return _num(v, 0)
+
+
+write_table(equilibrium_table(B), "main", "table_equilibrium_benchmark",
+            fmt_equilibrium,
+            doc=(5, "Benchmark equilibrium",
+                 "Benchmark equilibrium by income group",
+                 "Benchmark equilibrium (ex ante: equilibrium utilities, "
+                 "with the damages agents anticipate). Low income: "
+                 "households living in RDP housing (RDP beneficiaries) and "
+                 "the others. Means are household-weighted. Mean utility: "
+                 "equilibrium utility, including the amenity index for RDP "
+                 "owners (unlike the welfare tables). Mean rent: annual "
+                 "rent per m\\textsuperscript{2} in formal private housing, "
+                 "backyards and settlements (RDP housing is free). Mean "
+                 "dwelling size: formal private dwellings and shacks; RDP "
+                 "beneficiaries: the RDP house, with its backyard shown "
+                 "separately (backyard space), part of which is rented out "
+                 "to backyard shacks. Density: households per "
+                 "km\\textsuperscript{2} of the 500\\,m grid cells where the "
+                 "households of each column live (all households of the "
+                 "cell). Income net of commuting costs: expected annual "
+                 "income net of commuting costs at the place of residence "
+                 "(transport model; RDP beneficiaries: without backyard "
+                 "revenues). Dashes: ruled out by the model's assumptions "
+                 "(housing types not open to the group) or not applicable."
+                 , 0.9))
+
 ## BENCHMARK DAMAGES AND EXPOSURE BY HOUSING TYPE AND INCOME GROUP
 ## (user, 2026-11-19: no population shares in labels; exposed households as
 ## a % of all households, last in each block; 9th deciles; household and
@@ -2452,20 +2840,53 @@ for sub, section, order in (("exposed", "main", 60), ("most", "appendix", 75)):
 ## SCENARIO SUMMARY (user, 2026-11-19: rows as in the damage table, cost
 ## efficiency, targeted population)
 
-for sub, section, order in (("exposed", "main", 70), ("most", "appendix", 77)):
+## User, 2026-11-26: four panels separated by lines (damages; damages paid
+## and exposure; the same for low-income households; policies), zeros for
+## settlers protected, dashes for the public cost and cost efficiency of
+## the combined scenario
+
+COST_KEYS = ("cost", "efficiency")
+
+
+def summary_table(S, sub):
     rows_s = summary_rows(sub)
-    digits = digits_of(rows_s)
+    vals = {s: summary_values(S, s, sub) for s in SCENARIOS}
+    stat_keys = [key for _, key, _ in stat_rows(sub)]
+    panels = [("#1", [r for r in rows_s if r[1] in ("hh_dmg", "struct")]),
+              ("#2", [r for r in rows_s if r[1] in LOW_SUMMARY_KEYS]),
+              ("Low-income households",
+               [(label, "low|" + key, dg) for label, key, dg in rows_s
+                if key in LOW_SUMMARY_KEYS]),
+              ("#4", [r for r in rows_s if r[1] not in stat_keys])]
+    blocks = {}
+    for name, rows in panels:
+        df = pd.DataFrame({label: {s: vals[s][key] for s in SCENARIOS}
+                           for label, key, _ in rows}).T[SCENARIOS]
+        df.columns = COLS_SCEN
+        blocks[name] = df
+    digits = {(name, label): dg for name, rows in panels
+              for label, _, dg in rows}
+    keys = {(name, label): key for name, rows in panels
+            for label, key, _ in rows}
+    return pd.concat(blocks), digits, keys
+
+
+def fmt_summary(digits, keys):
+    def fmt(block, row, c, v):
+        key = keys[block, row]
+        if key in COST_KEYS and c == SCEN_SHORT["combined"]:
+            return "--"
+        return _num(v, digits[block, row], dash_zero=key != "protected")
+    return fmt
+
+
+for sub, section, order in (("exposed", "main", 70), ("most", "appendix", 77)):
     for view in VIEWS:
-        vals = {s: summary_values(SIM[view], s, sub) for s in SCENARIOS}
-        table = pd.DataFrame({label: {s: vals[s][key] for s in SCENARIOS}
-                              for label, key, _ in rows_s}).T[SCENARIOS]
-        table.columns = COLS_SCEN
+        table, digits, keys = summary_table(SIM[view], sub)
         write_table(
-            pd.concat({"": table}), section,
+            table, section,
             "table_scenario_summary" + ("_above_5cm" if sub == "most" else "")
-            + VIEW_SUFFIX[view],
-            lambda block, row, c, v, dg=digits: _num(v, dg[row],
-                                                     dash_zero=True),
+            + VIEW_SUFFIX[view], fmt_summary(digits, keys), rules=True,
             doc=(order + (view == "ante"), "Policy scenarios",
                  "Scenario summary" + ("" if sub == "exposed" else
                                        f", households above {MOST_TXT}")
@@ -2474,7 +2895,10 @@ for sub, section, order in (("exposed", "main", 70), ("most", "appendix", 77)):
                                            f"Households with an expected "
                                            f"flood depth above {MOST_TXT} "
                                            "only. ")
-                 + damage_note(sub) + " Settlers protected: share of the "
+                 + damage_note(sub) + " Third panel: the rows of the "
+                 "second panel for low-income households only (exposed "
+                 "low-income households as a \\% of all households)."
+                 " Settlers protected: share of the "
                  + ("exposed" if sub == "exposed" else "most exposed")
                  + " informal settlement households using sandbags. Public "
                  "cost: free sandbags and insurance payouts"
@@ -2483,7 +2907,9 @@ for sub, section, order in (("exposed", "main", 70), ("most", "appendix", 77)):
                  "protection is free in the model). Cost efficiency: "
                  "reduction in household and structure damages relative to "
                  "the benchmark per ZAR of public cost (dashes: no public "
-                 "cost; combined: also includes the free levers). Targeted "
+                 "cost). Public cost and cost efficiency are not shown for "
+                 "the combined scenario, whose damage reduction mostly comes "
+                 "from the levers without public cost. Targeted "
                  "population: exposed households (Public P., No RM), "
                  "exposed informal settlement households (Subs.\\ SP), "
                  "exposed low and mid-low income households (Subs.\\ ins.), "
@@ -2545,26 +2971,38 @@ WELFARE_NOTE = (
     "RDP owners: mean over cells, up to the amenity index) and \\% changes; "
     "ex post, with actual instead of perceived damages. EV: equivalent "
     "variation per benchmark household of each row, at benchmark prices "
-    "and locations, in ZAR/year (benchmark column: the row's mean income). "
+    "and locations, in ZAR/year; benchmark column: mean income before "
+    "commuting costs of the row's benchmark households (expected income "
+    "at their place of residence in the transport model, which varies "
+    "with the wages of the job centres they commute to, hence across the "
+    "housing types of low-income households). Damages paid per household: "
+    "mean damages paid by one household of the row in each scenario "
+    "(levels, ZAR/year; net of insurance payouts; no formal private "
+    "structures; backyard shacks paid by the RDP owners of the cell). "
     "Taxes financing the subsidies (groups 3--4) are included. Changes "
     "below about 0.3\\% for low and mid-low income households are within "
     "solver noise.")
 LANDLORD_NOTE = (
     " Landlords, in ZAR/year per household of the city (benchmark: levels; "
-    "scenarios: changes): legitimate revenues, the formal land rents "
-    "without the developers' tax, i.e.\\ those developers would pay before "
-    "compensating their unanticipated losses; illegitimate revenues, rents "
-    "of informal settlements; developers' losses (negative: deducted), the "
+    "scenarios: changes): legitimate landlord revenues, the formal land "
+    "rents without the developers' tax, i.e.\\ those developers would pay "
+    "before compensating their unanticipated losses; illegitimate landlord "
+    "revenues, rents of informal settlements; developers' losses "
+    "(negative: deducted), the "
     "expected compensation of their unanticipated losses. Aggregate "
     "monetary gain: EVs weighted by the number of households of each row, "
     "plus the change in landlords' legitimate revenues and developers' "
-    "losses (illegitimate revenues excluded), M ZAR/year. Public "
+    "losses (illegitimate landlord revenues excluded), M ZAR/year. Public "
     "protection is free in the model: its aggregate gain is the largest "
     "annual cost at which it breaks even.")
 LANDLORD_NOTE_ANTE = LANDLORD_NOTE.replace(
     "the expected compensation of their unanticipated losses",
     "ex ante, the developers' tax they anticipate, which finances the "
     "compensation of their losses")
+
+
+DMG_ROW = "Damages paid per household (ZAR/year)"
+EV_ROW = "EV (ZAR/household/year)"
 
 
 def welfare_table(S, sub):
@@ -2582,20 +3020,26 @@ def welfare_table(S, sub):
         rows[(label, "Utility")] = {"benchmark": res["benchmark"]["u"][r],
                                     **{s: res[s]["du"][r]
                                        for s in SCENARIOS[1:]}}
-        rows[(label, "EV (ZAR/household/year)")] = {
-            "benchmark": ROW_INCOME[r],
+        rows[(label, EV_ROW)] = {
+            "benchmark": res["benchmark"]["income"][r],
             **{s: res[s]["ev"][r] for s in SCENARIOS[1:]}}
+        rows[(label, DMG_ROW)] = {s: res[s]["dmg"][r] for s in SCENARIOS}
     n_b = res["benchmark"]["n"]
+    # Damages paid per household over all the rows (households of the
+    # subsample in each scenario)
+    dmg_all = {s: np.nansum(res[s]["n_d"] * res[s]["dmg"])
+               / res[s]["n_d"].sum() for s in SCENARIOS}
     if sub == "all":
         rows[("All households", "Average EV (ZAR/household/year)")] = {
-            "benchmark": np.sum(n_b * ROW_INCOME) / n_b.sum(),
+            "benchmark": np.sum(n_b * res["benchmark"]["income"]) / n_b.sum(),
             **{s: np.sum(res[s]["n"] * res[s]["ev"]) / res[s]["n"].sum()
                for s in SCENARIOS[1:]}}
+        rows[("All households", DMG_ROW)] = dmg_all
         # Developers' losses with a negative sign (deducted)
         acc = {s: np.array(landlords(S[s])) * [1, 1, -1] / N_TOTAL
                for s in SCENARIOS}
-        names = ["Legitimate revenues (ZAR/household/year)",
-                 "Illegitimate revenues (ZAR/household/year)",
+        names = ["Legitimate landlord revenues (ZAR/household/year)",
+                 "Illegitimate landlord revenues (ZAR/household/year)",
                  "Developers' losses (ZAR/household/year)"]
         for k, name in enumerate(names):
             rows[("Landlords", name)] = {
@@ -2616,6 +3060,7 @@ def welfare_table(S, sub):
         rows[("Total", "Subsample (% of all households)")] = {
             s: res[s]["n_d"].sum() / S[s]["hh"].sum() * 100
             for s in SCENARIOS}
+        rows[("Total", DMG_ROW)] = dmg_all
     table = pd.DataFrame(rows).T[SCENARIOS]
     table.columns = COLS_SCEN
     return table
@@ -2626,10 +3071,10 @@ def fmt_welfare(block, row, c, v):
         return _num(v, 2, dash_zero=True)
     if block == "Landlords" and v == 0:
         return "--"
+    if row == DMG_ROW:                               # levels in all columns
+        return _num(v, 0 if np.isfinite(v) and abs(v) > 100 else 1)
     if c == "Bench.":
         return _num(v, 0 if np.isfinite(v) and abs(v) > 100 else 1)
-    if block == "Landlords" and v == 0:
-        return "--"
     return _num(v, 3 if row.startswith("Utility") else 1, sign=True)
 
 
@@ -2643,7 +3088,8 @@ for sub, stem, order in (("all", "table_welfare", 80),
             "in equilibrium, with the damages agents anticipate")
         if sub == "all":
             note += (" Average EV: EVs weighted by the number of households "
-                     "of each row (benchmark column: mean income)."
+                     "of each row, ZAR/year (benchmark column: mean income "
+                     "before commuting costs)."
                      + (LANDLORD_NOTE if view == "post"
                         else LANDLORD_NOTE_ANTE))
         else:
@@ -2656,8 +3102,9 @@ for sub, stem, order in (("all", "table_welfare", 80),
                     "households in each scenario. Total: sum of the rows' "
                     "EVs weighted by their shares of the benchmark "
                     "subsample, i.e.\\ the mean EV per household of the "
-                    "subsample (ZAR/year), and the subsample's share of all "
-                    "households in each scenario.")
+                    "subsample (ZAR/year), the subsample's share of all "
+                    "households in each scenario, and damages paid per "
+                    "household of the subsample.")
         write_table(table, "main", stem + VIEW_SUFFIX[view], fmt_welfare,
                     doc=(order + (view == "ante"), "Policy scenarios",
                          {"all": "Welfare, all households",
@@ -2666,6 +3113,110 @@ for sub, stem, order in (("all", "table_welfare", 80),
                                   f"(above {MOST_TXT})"}[sub]
                          + VIEW_CAPTION[view], note + VIEW_NOTE[view]))
         print(table.round(3).to_string())
+
+## EV BY HOUSEHOLD CATEGORY ACROSS SCENARIOS (user, 2026-11-26): the rows
+## of the welfare tables on the x axis, one diamond per scenario in each
+## row's column, one panel per subsample, linear y axes specific to each
+## panel
+
+EV_SCEN = SCENARIOS[1:]
+
+
+def ev_values(S, sub):
+    """(rows, scenarios) EV (ZAR/household/year) of the welfare rows."""
+    base = S["benchmark"]
+    out = np.zeros((NR, len(EV_SCEN)))
+    for k, s in enumerate(EV_SCEN):
+        out[:, k] = welfare(S[s], base, SUBSAMPLES[sub])["ev"]
+    return out
+
+
+# Household categories (rows of the welfare tables): low-income households
+# in their housing type's color, the other groups on the income ramp
+ROW_COLORS = [HTYPE_COLORS[2], HTYPE_COLORS[1], HTYPE_COLORS[3]] \
+    + INCGRP_COLORS[1:]
+
+
+def ev_diamonds_set(view, by="group"):
+    """by = "group": categories on the x axis, one diamond per scenario in
+    each column; by = "scenario" (user, 2026-11-26): scenarios on the x
+    axis, one diamond per category in each column."""
+    S = SIM[view]
+    subs = list(SUBSAMPLES)
+    values = {sub: ev_values(S, sub) for sub in subs}   # (rows, scenarios)
+    if by == "group":
+        ticks, series = SHORT_ROWS, EV_SCEN
+        colors = [SCEN_COLORS[s] for s in EV_SCEN]
+        labels = [SCEN_LABELS[s] for s in EV_SCEN]
+        title, key, short = "Scenario", "scenarios", \
+            [SCEN_SHORT[s] for s in EV_SCEN]
+    else:
+        ticks, series = [SCEN_SHORT[s] for s in EV_SCEN], ROWS
+        colors, labels = ROW_COLORS, ROWS
+        title, key, short = "Households", "rows", SHORT_ROWS
+    x = np.arange(len(ticks))
+
+    def draw(ax, k, vis):
+        v = values[subs[k]]
+        if by == "scenario":
+            v = v.T                                     # (scenarios, rows)
+        ax.axhline(0, color=INK2, linewidth=0.8, zorder=2)
+        for j in range(vis.get(key, len(series))):
+            ax.plot(x, v[:, j], marker="D", markersize=5.5, linestyle="none",
+                    color=colors[j], markeredgecolor="white",
+                    markeredgewidth=0.6, zorder=3 + j)
+        lo, hi = np.nanmin(np.r_[v.ravel(), 0]), np.nanmax(np.r_[v.ravel(), 0])
+        pad = 0.08 * (hi - lo or 1)
+        ax.set_ylim(lo - pad, hi + pad)
+        ax.yaxis.set_major_formatter(ticker.FuncFormatter(_fmt))
+        ax.set_xticks(x, ticks, rotation=35, ha="right", fontsize=8)
+        ax.set_xlim(-0.6, len(x) - 0.4)
+        ax.set_title(SUBSAMPLE_NAMES[subs[k]].split(" (")[0], pad=3)
+        ax.set_ylabel("EV (ZAR/household/year)")
+        style_axes(ax)
+
+    def finish(fig, axes, panels, vis):
+        handles = [Line2D([], [], marker="D", markersize=5.5,
+                          linestyle="none", color=c, label=l)
+                   for c, l in zip(colors, labels)]
+        legend_above(fig, handles, title, ncol=5 if by == "group" else 3)
+
+    per = ("one diamond per scenario in each category's column"
+           if by == "group" else
+           "one diamond per household category in each scenario's column, "
+           "low-income households in the color of their housing type")
+    figure_set(f"scenarios_diamonds_ev_by_{by}" + VIEW_SUFFIX[view], "main",
+               len(subs), dist_figure, draw, finish,
+               names=[SUBSAMPLE_NAMES[s].split(" (")[0] for s in subs],
+               builds=[(key, short, 1)],
+               doc=(95 + 2 * (by == "scenario") + (view == "ante"),
+                    "Policy scenarios",
+                    ("Equivalent variations by household category, across "
+                     "scenarios" if by == "group" else
+                     "Equivalent variations across scenarios, by household "
+                     "category") + VIEW_CAPTION[view],
+                    ("" if by == "group" else
+                     "As Figure~\\ref{fig:scenarios_diamonds_ev_by_group"
+                     + VIEW_SUFFIX[view] + "}, with scenarios on the x axis. ")
+                    + "EV of each row of the welfare tables (Table~\\ref{tab:"
+                    "table_welfare_exposed" + VIEW_SUFFIX[view] + "}, and "
+                    f"Tables~\\ref{{tab:table_welfare{VIEW_SUFFIX[view]}}} "
+                    "and \\ref{tab:table_welfare_most_exposed"
+                    f"{VIEW_SUFFIX[view]}}} for all and most exposed "
+                    "households): equivalent variation per benchmark "
+                    "household of the category relative to the benchmark "
+                    f"(ZAR/year), {per}; one panel per subsample: all "
+                    f"households, exposed (above {EXPOSURE_THRESHOLD:g}"
+                    "\\,cm/year) and most exposed households (above "
+                    f"{MOST_TXT}). Linear y axes specific to each panel. "
+                    "Changes below about 0.3\\% for low and mid-low income "
+                    "households are within solver noise." + VIEW_NOTE[view],
+                    1.0))
+
+
+for view in VIEWS:
+    for by in ("group", "scenario"):
+        ev_diamonds_set(view, by)
 
 ###############################################################################
 
@@ -2718,6 +3269,8 @@ def reg_table(columns, order_vars):
 def reg_latex(df, section, stem, extra=()):
     """Regression tables: coefficient rows, then standard error rows;
     extra: (label, values) rows after R2."""
+    if stem in DROPPED:
+        return
     section = section_of(stem, section, "table")
     PRODUCED.update({(folder(section, "tables") / f"{stem}.{ext}").resolve()
                      for ext in ("tex", "xlsx")})
@@ -2906,6 +3459,7 @@ MODEL_REG_NOTE = (
     "(or the housing type dummies). Formal rents are bid rents that depend "
     "on income and dwelling size in closed form, hence the near-perfect "
     "fit.")
+# Main body since 2026-11-26 (user; LAYOUT)
 register("appendix", "table", "table_rent_regressions_by_housing_type", 0,
          "", "Rent regressions in the benchmark, by housing type",
          REG_NOTE + MODEL_REG_NOTE, 0.75)
@@ -3222,6 +3776,38 @@ if FACTORIAL:
                          "levers complements, the opposite sign "
                          "substitutes." + VIEW_NOTE[view]))
 
+        ## Shapley decomposition of the damage and exposure statistics by
+        ## income group (Table A.6; user, 2026-11-26)
+        rows_s = stat_rows("exposed")
+        Yd = {}
+        for r in range(5):
+            for subset in combinations(LEVERS, r):
+                d_ = S[scenario_of(subset)]
+                Yd[frozenset(subset)] = {
+                    f"{key}|{j}": exposure_stats(
+                        d_, [0, 1, 2, 3], [j] if j < 4 else [0, 1, 2, 3])[key]
+                    for j in range(5) for _, key, _ in rows_s}
+        blocks = {}
+        for label, key, _ in rows_s:
+            df = shapley([f"{key}|{j}" for j in range(5)], Y=Yd)
+            df.index = INCGRPS + ["All"]
+            blocks[label] = df
+        table = pd.concat(blocks)
+        write_table(table, "appendix",
+                    "table_shapley_damages_exposure" + VIEW_SUFFIX[view],
+                    lambda b, row, c, v: _num(v, 3, sign=True, fixed=True),
+                    doc=(125 + (view == "ante"), "Policy interactions",
+                         "Shapley decomposition of damages and exposure, by "
+                         "income group" + VIEW_CAPTION[view],
+                         INTER_NOTE + " Outcomes: the statistics of "
+                         "Table~\\ref{tab:table_damages_exposure_scenarios"
+                         + VIEW_SUFFIX[view] + "}, by income group and over "
+                         "all households, in the units of each block; the "
+                         "last column is the change of the combined "
+                         "scenario in that table. " + damage_note("exposed")
+                         + VIEW_NOTE[view], 0.7))
+        print(table.round(3).to_string())
+
         ## Shapley values (user, 2026-11-19: low-income rows by housing
         ## type, most exposed above 5 cm/year, no landlords in the EV table)
         for kind, stem, order in (("Utility (%)", "table_shapley_utility",
@@ -3452,9 +4038,28 @@ SEE_ALSO = {
         ("scenarios_dist_households_over_depth", "by scenario"),
         ("scenarios_dist_households_over_depth_low_income", "low-income "
          "households by housing type, by scenario")],
+    "dist_households_cumulative_over_depth": [
+        ("scenarios_cumulative_households_over_depth", "by scenario"),
+        ("scenarios_cumulative_households_over_depth_low_income",
+         "low-income households by housing type, by scenario")],
+    "dist_households_cumulative_over_depth_aggregate": [
+        ("scenarios_cumulative_households_over_depth_all", "by scenario")],
+    "table_equilibrium_benchmark": [
+        ("table_income_groups", "income groups"),
+        ("table_model_assumptions", "model assumptions by housing type"),
+        ("map_income_net_of_commuting_by_income_group", "incomes net of "
+         "commuting costs")],
+    "table_rent_regressions_by_housing_type": [
+        ("map_rents_by_housing_type", "rent maps"),
+        ("table_rent_regressions_scenarios", "by scenario")],
+    "scenarios_diamonds_ev_by_group": [
+        ("table_welfare", "all households"),
+        ("table_welfare_most_exposed", "most exposed households"),
+        ("table_shapley_ev", "Shapley decomposition of equivalent "
+         "variations")],
     "dist_damages_paid_over_depth": [
-        ("dist_damages_paid_over_depth_no_self_protection", "without "
-         "self-protection"),
+        ("dist_damages_paid_over_depth_informal_settlements_self_protection",
+         "low-income settlers with and without self-protection"),
         ("scenarios_dist_damages_paid_over_depth", "by scenario"),
         ("scenarios_dist_damages_paid_over_depth_low_income", "low-income "
          "households by housing type, by scenario")],
@@ -3469,6 +4074,8 @@ SEE_ALSO = {
          "type"),
         ("scenarios_bars_damages_paid_by_housing_type", "damages paid by "
          "housing type"),
+        ("table_shapley_damages_exposure", "Shapley decomposition by "
+         "income group"),
         ("table_pairwise_interactions", "pairwise interactions of the "
          "policy levers")],
     "table_welfare_exposed": [
