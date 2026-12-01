@@ -18,7 +18,7 @@ import solver
 FLAGS = {"af": "agents_anticipate_floods", "cc": "climate_change",
          "co": "coastal", "rm": "risk_misperc", "sp": "self_protec",
          "ps": "subsid_protec", "si": "subsid_insur", "pp": "public_protec",
-         "rc": "rdp_choice"}
+         "rc": "rdp_choice", "lt": "policy_funding"}
 CHOICES = {"sp": (0, 1, 2, 3)}
 
 

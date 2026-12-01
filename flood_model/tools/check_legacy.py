@@ -223,7 +223,9 @@ def main():
     new, *_ = run.run_model({**options, "coastal": 0},
                             {"return_best": False,
                              "developer_loss_tax": False,
-                             "rdp_utility_floor": False})
+                             "rdp_utility_floor": False,
+                             "information_cost": 0,
+                             "public_protection_cost": 0})
     worst = compare(new, ref)
     print("IDENTICAL" if worst == 0 else f"Max relative difference {worst:.2e}")
 

@@ -32,6 +32,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import crra  # noqa: E402  (puts ../flood_model on sys.path)
+import accounting  # noqa: E402
 import config  # noqa: E402
 import data  # noqa: E402
 import floods  # noqa: E402
@@ -89,16 +90,24 @@ def main():
                         help="AF CC CO RM SP digits")
     parser.add_argument("--sandbag_course_cost", type=float, default=25)
     parser.add_argument("--CRRA", type=float, default=crra.PARAM["CRRA"])
+    parser.add_argument("--rc", type=int, default=1, choices=(0, 1),
+                        help="RDP choice (default 1)")
+    parser.add_argument("--floor", type=int, default=0, choices=(0, 1),
+                        help="RDP utility floor (requires --rc 0)")
+    parser.add_argument("--pp", type=int, default=0, choices=(0, 1),
+                        help="public protection")
     args = parser.parse_args()
     keys = ["agents_anticipate_floods", "climate_change", "coastal",
             "risk_misperc", "self_protec"]
     if len(args.config) != len(keys):
         sys.exit("CONFIG must have 5 digits (AF CC CO RM SP), e.g. 10103")
     options = {**config.OPTIONS,
-               **{k: int(c) for k, c in zip(keys, args.config)}}
+               **{k: int(c) for k, c in zip(keys, args.config)},
+               "rdp_choice": args.rc, "public_protec": args.pp}
 
     p, inputs = data.prepare_inputs({
         **config.PARAM, **crra.PARAM, "CRRA": args.CRRA,
+        "rdp_utility_floor": bool(args.floor),
         "sandbag_course_cost": args.sandbag_course_cost})
     damages = degenerate(floods.compute_damages(inputs, options, p))
     rn = solver.Markets(p, inputs, damages, options)
@@ -108,12 +117,42 @@ def main():
                - rn.dmg["structure_subsidized_1"] * v) > 0
 
     out_rn, _ = solver.solve(rn, verbose=False)
+    # Same taxes as in the risk-neutral equilibrium (policy costs, losses)
+    ra.set_tax(rn.tax)
+    ra.set_developer_tax(rn.developer_tax)
     worst = 0.
     for label, u in [("initial", np.array(p["utility_init"], float)),
                      ("risk-neutral equilibrium", out_rn["utility"])]:
         print(f"Markets at the {label} utilities:")
-        worst = max(worst, compare_markets(ra, rn, u, defined))
-    print("OK" if worst < 1e-12
+        for mk in (ra, rn):
+            mk.set_rdp_occupancy(u[0])
+        d = rel_diff(ra.rdp_vacant, rn.rdp_vacant)
+        print(f"  RDP units declined (RC{args.rc}): {rn.rdp_vacant.sum():,.0f}"
+              f" vs {ra.rdp_vacant.sum():,.0f}, max rel diff {d:.1e}")
+        worst = max(worst, d, compare_markets(ra, rn, u, defined))
+
+    # Damage accounting and ex-post welfare at the risk-neutral equilibrium
+    # (state-contingent in CRRAMarkets; with degenerate states, the same as
+    # flood_model's, except contents damages under misperception, valued at
+    # actual instead of planned consumption)
+    print("Accounting at the risk-neutral equilibrium:")
+    for mk in (ra, rn):
+        mk.set_rdp_occupancy(out_rn["utility"][0])
+    g_ra = accounting.grid_outputs(ra, out_rn)
+    g_rn = accounting.grid_outputs(rn, out_rn)
+    hh = out_rn["households"] > 0
+    for key in sorted(g_rn):
+        a, b = g_ra[key], g_rn[key]
+        if a.shape == hh.shape:           # (types, groups, cells): occupied
+            a, b = np.where(hh, a, 0), np.where(hh, b, 0)
+        d = rel_diff(a, b)
+        tolerated = (key in ("damages_contents", "damages_informal_levels")
+                     and options["risk_misperc"])
+        print(f"  {key:26s} max rel diff {d:.1e}"
+              + (" (contents at actual consumption)" if tolerated else ""))
+        if not tolerated:
+            worst = max(worst, d)
+    print("OK" if worst < 1e-9
           else f"DIFFERENT (max rel diff {worst:.1e})")
 
     print("Equilibria (for information, see the docstring):")

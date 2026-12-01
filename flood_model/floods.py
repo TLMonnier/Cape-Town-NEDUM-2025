@@ -24,9 +24,11 @@ grid cell x:
    - drainage (main.tex Section 3): frequent pluvial events do no damage in
      housing types served by stormwater drains (PLUVIAL_SAFE);
    - public protection (PP option, not in main.tex): every dwelling, of
-     every housing type, is protected up to H = public_protection_height
-     (45 cm) against every flood type, which lowers the water depth to
-     max(d_T(x) - H, 0) (H = 0 without PP);
+     every housing type, is protected up to H(x) against every flood type,
+     which lowers the water depth to max(d_T(x) - H(x), 0) (H = 0 without
+     PP): by default H(x) is the deepest flood of the type up to the
+     1-in-100 year event (protection_heights), or the fixed
+     public_protection_height (45 cm);
    - sandbags (SP option): settlers protected by k levels of sandbags
      (k = 1, ..., options["self_protec"]) raise their floor by a further
      h_k = k x sandbag_height (15, 30 or 45 cm), so that the water depth
@@ -166,9 +168,32 @@ def event_damages(depth, prop, damage_function, safe_rps=(),
     (public protection H plus sandbags h_k; 0 without protection). Events
     with return periods in safe_rps do no damage."""
     prop = np.where(np.isin(RETURN_PERIODS, safe_rps)[:, None], 0, prop)
-    if floor_height:
+    if np.any(floor_height):          # scalar, or (cells,) under PP by RP
         depth = np.maximum(depth - floor_height, 0)
     return prop * np.interp(depth, *damage_function)
+
+
+def protection_heights(inputs, options, param):
+    """Public protection height H(x) of each flood type (m), (flood types,
+    cells), zeros without PP.
+
+    With param["public_protection_return_period"] = T* (PP standard), H(x)
+    is the deepest flood of each type over the return periods T <= T*, in
+    the current climate (same maps as without CC, whatever CC): every event
+    up to the 1-in-T* year event does no damage, and rarer events are
+    lowered by H(x), like a raised floor. Under CC, the same infrastructure
+    protects against more frequent events only (FATHOM maps stand for
+    events of return period T / risk_increase). With None, H(x) =
+    param["public_protection_height"] everywhere."""
+    depth, _ = flood_maps(inputs, {**options, "climate_change": 0}, param)
+    H = np.zeros((len(depth), depth.shape[-1]))
+    if not options.get("public_protec"):
+        return H
+    standard = param.get("public_protection_return_period")
+    if standard is None:
+        return H + param["public_protection_height"]
+    keep = RETURN_PERIODS <= standard
+    return np.nan_to_num(depth[:, keep]).max(1)
 
 
 def state_damages(event):
@@ -225,9 +250,8 @@ def compute_damages(inputs, options, param):
     depth, prop = flood_maps(inputs, options, param)
     proba = state_probabilities(options, param)
     levels = range(1, options["self_protec"] + 1)
-    # PP: public protection height H, below sandbags
-    public = (param["public_protection_height"]
-              if options.get("public_protec") else 0)
+    # PP: public protection height H(x) by flood type, below sandbags
+    public = protection_heights(inputs, options, param)
     out = {"proba": proba, "expected": {}, "states": {},
            "expected_protec": {k: {} for k in levels},
            "states_protec": {k: {} for k in levels}}
@@ -239,7 +263,7 @@ def compute_damages(inputs, options, param):
             by_type = [event_damages(
                 depth[t], prop[t], DAMAGE_FUNCTIONS[fun],
                 PLUVIAL_SAFE[htype] if kind == "pluvial" else (),
-                public + k * param["sandbag_height"])
+                public[t] + k * param["sandbag_height"])
                 for t, kind in enumerate(FLOOD_TYPES[:len(depth)])]
             states, expected, rp_type = combine_flood_types(by_type, proba)
             if k == 0:

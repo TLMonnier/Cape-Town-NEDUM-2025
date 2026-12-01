@@ -8,6 +8,7 @@
 
 import importlib
 import json
+import os
 import sys
 from itertools import combinations
 from pathlib import Path
@@ -90,10 +91,34 @@ options["public_protec"] = 0
 # and the unit stays vacant); requires the RDP utility floor off (below)
 options["rdp_choice"] = 1
 
+# LT: funding of the policies' public costs (sandbags, insurance,
+# information campaign, public protection): 0, lump-sum taxes on the two
+# richest groups, proportional to their mean income; 1, a land tax on
+# formal private developers
+options["policy_funding"] = 0
+
 # Land value capture vs mandatory insurance when introducing public protection?
+
+# Policy-scenario variant (config.VARIANTS; environment POLICY_VARIANT):
+# "base" (options above), "land_tax" (LT1), "climate_change" (CC1),
+# "climate_change_land_tax", "risk_aversion" (CRRA households,
+# ../flood_model_CRRA), "risk_aversion_land_tax"; results go to the
+# variant's folder under Output/policy_scenarios. Main simulations (user,
+# 2026-11-30): "land_tax", the default
+VARIANT = os.environ.get("POLICY_VARIANT", "land_tax")
+options.update(config.VARIANTS[VARIANT][1])
+RISK_AVERSE = VARIANT.startswith("risk_aversion")
 
 # Parameters (any entry of config.PARAM can be overridden here)
 param = dict(config.PARAM)
+# PP: protection up to the 1-in-100 year event (None: up to
+# param["public_protection_height"], 45 cm), at 3.2 bn rands of 2021 over
+# 50 years, in 2011 rands (config.CPI)
+param["public_protection_return_period"] = 100
+param["public_protection_cost"] = 3.2e9 / 50 * config.CPI[2011] \
+    / config.CPI[2021]
+# RM0: information campaign, rands per household of the city a year
+param["information_cost"] = 0.75 * 12
 param["risk_internaliz"] = 0.36
 param["sandbag_course_cost"] = 50      # config default: 250
 param["risk_increase"] = 2
@@ -106,6 +131,18 @@ param["return_best"] = True
 param["insurance_share"] = 0.79
 # RDP owners' utility floor (transfers lifting them to u_1), off under RC1
 param["rdp_utility_floor"] = not options["rdp_choice"]
+# Risk aversion: CRRA coefficient θ (crra.PARAM; no RDP utility floor)
+MARKETS = solver.Markets
+if RISK_AVERSE:
+    _crra_dir = HERE.parent / "flood_model_CRRA"
+    if str(_crra_dir) not in sys.path:
+        sys.path.insert(1, str(_crra_dir))
+    if "crra" in sys.modules:
+        del sys.modules["crra"]       # subclass the reloaded solver.Markets
+    import crra
+    param.update(crra.PARAM)
+    param["rdp_utility_floor"] = False
+    MARKETS = crra.CRRAMarkets
 
 # Suffix for output file names, to keep parameter variants apart
 # (names only encode options), e.g. "_SB0" for a zero sandbag cost
@@ -140,7 +177,7 @@ SCENARIOS["no_self_protec"] = {"self_protec": 0}
 # Scenario outputs, with damages and ex-post welfare on the full grid
 # (accounting.grid_outputs), and the scenario list scenarios.json; next to
 # the tables, figures and PDF built by output.py (user, 2026-11-19)
-FOLDER = config.ROOT / "Output" / "policy_scenarios" / "simulations"
+FOLDER = config.variant_folder(VARIANT) / "simulations"
 
 # %% Inputs (raw files are cached after the first run)
 
@@ -148,17 +185,26 @@ p, inputs = data.prepare_inputs(param)
 
 # %% Equilibrium for each scenario, saved to FOLDER
 
+# Parallel batch runs (slow risk-averse runs): environment SCENARIO_ONLY =
+# comma-separated labels runs only these; each scenario's summary is also
+# saved to FOLDER/summaries, and scenarios.json merges the saved summaries
+# of all SCENARIOS (SCENARIO_ONLY=none: merge only)
+ONLY_SCEN = os.environ.get("SCENARIO_ONLY")
+ONLY_SCEN = None if not ONLY_SCEN else set(ONLY_SCEN.split(","))
+(FOLDER / "summaries").mkdir(parents=True, exist_ok=True)
 results, summary = {}, {}
 for label, change in SCENARIOS.items():
+    if ONLY_SCEN is not None and label not in ONLY_SCEN:
+        continue
     opts = {**options, **change}
     name = config.simulation_name(opts, tag)
     print(f"\n=== {label}: {name} ===")
     # SI1: coverage share s from a reference run of the same scenario
     # without insurance (sandbags at full cost), unless set in
     # param["insurance_share"]
-    p_s = run.insurance_terms(p, inputs, opts)
+    p_s = run.insurance_terms(p, inputs, opts, MARKETS)
     dmg = floods.compute_damages(inputs, opts, p_s)
-    mk = solver.Markets(p_s, inputs, dmg, opts)
+    mk = MARKETS(p_s, inputs, dmg, opts)
     out, conv = solver.solve(mk)
     out.update(accounting.grid_outputs(mk, out))
     run.save(out, opts, tag, folder=FOLDER, damages=dmg)
@@ -173,14 +219,27 @@ for label, change in SCENARIOS.items():
         "developer_tax": out["developer_tax"].tolist()
         if "developer_tax" in out else None,
         "rdp_vacant": float(out["rdp_vacant"].sum())}
+    (FOLDER / "summaries" / f"{label}.json").write_text(
+        json.dumps(summary[label], indent=2))
+if ONLY_SCEN is not None:              # merge the summaries saved so far
+    summary = {label: json.loads((FOLDER / "summaries" / f"{label}.json")
+                                 .read_text())
+               for label in SCENARIOS
+               if (FOLDER / "summaries" / f"{label}.json").exists()}
 (FOLDER / "scenarios.json").write_text(json.dumps(
-    {"param": {k: param[k] for k in ("risk_internaliz", "sandbag_course_cost",
-                                     "risk_increase", "max_iter")},
+    {"param": {k: param[k] for k in (
+        "risk_internaliz", "sandbag_course_cost", "risk_increase", "max_iter",
+        "public_protection_return_period", "public_protection_cost",
+        "public_protection_height", "information_cost")},
+     "variant": VARIANT, "risk_aversion": RISK_AVERSE,
+     "CRRA": param.get("CRRA") if RISK_AVERSE else None,
      "tag": tag, "scenarios": summary}, indent=2))
 print("\nSaved", len(results), "scenarios to", FOLDER)
 for label, s in summary.items():
     print(f"  {label:>16s}: {s['name']}  converged {s['converged']}, max "
           f"abs error {100 * max(map(abs, s['error'])):.2f}%")
+if ONLY_SCEN is not None:              # batch subset: skip the quick look
+    raise SystemExit(0)
 
 # %% Scenario for the quick-look cells below
 
@@ -207,10 +266,12 @@ if options["rdp_choice"]:
 print(f"Protected settler households: {np.nansum(hh[2][:, protected]):,.0f}"
       f" ({protected.sum()} protected cells)")
 if "budget" in outputs:              # PS or SI
-    sandbags, payouts, revenue = outputs["budget"]
+    sandbags, payouts, revenue, information, protection = outputs["budget"]
     rate = 100 * outputs["tax"] / inputs["average_income"]   # same τ
     print(f"Public budget: sandbags {sandbags:,.0f} + insurance "
-          f"{payouts:,.0f} rands/year, tax revenue {revenue:,.0f}")
+          f"{payouts:,.0f} + information {information:,.0f} + protection "
+          f"{protection:,.0f} rands/year, tax revenue {revenue:,.0f} "
+          f"({'land tax' if options['policy_funding'] else 'lump sums'})")
     if "insurance_share" in outputs:
         print(f"Insurance coverage share of groups 1-2: "
               f"{outputs['insurance_share'][0]:.4f}")

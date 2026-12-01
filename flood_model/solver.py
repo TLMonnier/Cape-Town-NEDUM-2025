@@ -636,13 +636,20 @@ def _solve_budgets(mk, verbose=True):
       c_SP Σ_x N^IS(x) k(x), with k(x) the number of levels chosen by the
       settlers of cell x;
     - SI1: insurance of groups 1-2's own assets (share s) at no premium,
-      the government pays the reimbursements (accounting.insurance_payouts).
-    Their total cost C is financed by lump-sum taxes on the richest groups
-    i in config.TAXED_GROUPS (3 and 4 in main.tex, found in formal housing
-    only), proportional to their exogenous mean income ȳ_i:
+      the government pays the reimbursements (accounting.insurance_payouts);
+    - RM0 (with AF1): an information campaign removes risk misperception,
+      at p["information_cost"] per household of the city (fixed_costs);
+    - PP1: public protection, at p["public_protection_cost"] a year.
+    Their total cost C is financed (option policy_funding = 0) by lump-sum
+    taxes on the richest groups i in config.TAXED_GROUPS (3 and 4 in
+    main.tex, found in formal housing only), proportional to their
+    exogenous mean income ȳ_i:
         T_i = τ ȳ_i,  with  Σ_i N_i T_i = C,  i.e.  τ = C / Σ_i N_i ȳ_i,
     N_i the (closed-city) number of households of group i. Taxes lower
-    these groups' net income everywhere (Markets.set_tax).
+    these groups' net income everywhere (Markets.set_tax). With
+    policy_funding = 1 (LT1), C is financed instead by a land tax
+    t_policy = C / developed land on formal private developers, which adds
+    to their loss tax below (both are anticipated and move the city edge).
 
     Developers' loss tax (p["developer_loss_tax"], when damages are
     misperceived: AF0 or RM1): developers bear actual structure damages but
@@ -660,23 +667,30 @@ def _solve_budgets(mk, verbose=True):
 
     Returns (outputs on the full grid, converged flag). With a public
     scheme, outputs also hold "tax" (T_i, (4,)) and "budget" (sandbag
-    subsidy, insurance payouts, tax revenue; rands a year), and under SI1
-    "insurance_share" (s, (1,)); with the developers' tax, "developer_tax" (t, losses L, tax revenue). converged
-    also requires balanced budgets.
+    subsidy, insurance payouts, tax revenue (lump-sum or land tax),
+    information campaign, public protection; rands a year), and under SI1
+    "insurance_share" (s, (1,)); with a developers' tax, "developer_tax"
+    (total t per m2, losses L, loss tax revenue, policy land tax revenue,
+    policy land tax per m2). converged also requires balanced budgets.
     """
     p, inputs, opt = mk.p, mk.inputs, mk.options
-    public = bool(opt["subsid_protec"] or opt["subsid_insur"])
-    developers = bool(p["developer_loss_tax"] and (
+    fixed = fixed_costs(mk)
+    public = bool(opt["subsid_protec"] or opt["subsid_insur"]
+                  or sum(fixed) > 0)
+    # LT1: public costs financed by a land tax on developers instead
+    land_tax = bool(public and opt.get("policy_funding"))
+    losses_taxed = bool(p["developer_loss_tax"] and (
         not opt["agents_anticipate_floods"] or opt["risk_misperc"]))
+    developers = losses_taxed or land_tax
     if not (public or developers):
         return _solve_utilities(mk, verbose)
     taxed = np.isin(np.arange(4), config.TAXED_GROUPS)
     base = np.sum((inputs["target"] * inputs["average_income"])[taxed])
-    tax, t = np.zeros(4), 0.
+    tax, t_loss, t_policy = np.zeros(4), 0., 0.
     previous = None
     for k in range(p["max_iter_budget"]):
         mk.set_tax(tax)
-        mk.set_developer_tax(t)
+        mk.set_developer_tax(t_loss + t_policy)
         outputs, converged = _solve_utilities(mk, verbose)
         sandbags = 0.
         if opt["subsid_protec"]:
@@ -685,23 +699,32 @@ def _solve_budgets(mk, verbose=True):
                 settlers * np.nan_to_num(outputs["mask_self_protec"]))
         payouts = (accounting.insurance_payouts(mk, outputs)
                    if opt["subsid_insur"] else 0.)
-        cost, revenue = sandbags + payouts, np.sum(inputs["target"] * tax)
+        cost = sandbags + payouts + sum(fixed)
         losses, land = (accounting.developer_losses(mk, outputs)
                         if developers else (0., 0.))
-        dev_revenue = t * land
+        if not losses_taxed:
+            losses = 0.
+        revenue = (t_policy * land if land_tax
+                   else np.sum(inputs["target"] * tax))
+        dev_revenue = t_loss * land
         if verbose:
             print(f"  budget round {k + 1}: public cost {cost:,.0f} "
-                  f"(sandbags {sandbags:,.0f}, insurance {payouts:,.0f}) vs "
-                  f"taxes {revenue:,.0f}; developers' losses {losses:,.0f} "
-                  f"vs tax {dev_revenue:,.0f} rands/year")
+                  f"(sandbags {sandbags:,.0f}, insurance {payouts:,.0f}, "
+                  f"information {fixed[0]:,.0f}, protection {fixed[1]:,.0f})"
+                  f" vs {'land' if land_tax else 'lump-sum'} taxes "
+                  f"{revenue:,.0f}; developers' losses {losses:,.0f} vs tax "
+                  f"{dev_revenue:,.0f} rands/year")
         current = np.array([cost, losses])
         done = (previous is not None and np.all(
             np.abs(current - previous) <= p["budget_tol"] * current))
         previous = current
         if done or (cost == revenue == 0 and losses == dev_revenue == 0):
             break
-        tax = np.where(taxed, cost / base * inputs["average_income"], 0)
-        t = losses / land if land else 0.
+        if land_tax:
+            t_policy = cost / land if land else 0.
+        else:
+            tax = np.where(taxed, cost / base * inputs["average_income"], 0)
+        t_loss = losses / land if land else 0.
     gaps = (abs(cost - revenue) / max(cost, 1),
             abs(losses - dev_revenue) / max(losses, 1))
     balanced = max(gaps) <= p["budget_tol"]
@@ -710,16 +733,37 @@ def _solve_budgets(mk, verbose=True):
               f"(relative gaps {gaps[0]:.1e}, {gaps[1]:.1e}): taxes "
               f"{np.round(mk.tax[taxed])} rands/year on groups "
               f"{np.flatnonzero(taxed)}, developers' tax "
-              f"{mk.developer_tax:.3f} rands/m2/year")
+              f"{mk.developer_tax:.3f} rands/m2/year (policies "
+              f"{t_policy:.3f})")
     if public:
         outputs["tax"] = mk.tax.copy()
-        outputs["budget"] = np.array([sandbags, payouts, revenue])
+        outputs["budget"] = np.array([sandbags, payouts, revenue, *fixed])
     if opt["subsid_insur"]:
         outputs["insurance_share"] = np.array([p["insurance_share"]])
     if developers:
         outputs["developer_tax"] = np.array([mk.developer_tax, losses,
-                                             dev_revenue])
+                                             dev_revenue, t_policy * land,
+                                             t_policy])
     return outputs, converged and balanced
+
+
+def fixed_costs(mk):
+    """Annual costs (rands) of the policies that do not depend on the
+    equilibrium: [information campaign (RM0 with AF1:
+    p["information_cost"] per household of the city), public protection
+    (PP1: p["public_protection_cost"])]. With p["information_campaign"]
+    (profitability.py), the campaign is also paid under RM1: a partly
+    effective campaign that only raises the perceived share
+    p["risk_internaliz"]."""
+    p, opt, inputs = mk.p, mk.options, mk.inputs
+    households = inputs["target"].sum() + inputs["households_RDP"].sum()
+    campaign = opt["agents_anticipate_floods"] and (
+        not opt["risk_misperc"] or p.get("information_campaign", False))
+    information = (p.get("information_cost", 0) * households
+                   if campaign else 0.)
+    protection = (p.get("public_protection_cost", 0)
+                  if opt.get("public_protec") else 0.)
+    return [float(information), float(protection)]
 
 
 def _solve_utilities(mk, verbose=True):

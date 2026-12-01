@@ -40,7 +40,18 @@ def household_damages(mk, outputs):
         own: damages to the households' own assets (all but developers'
             capital), the base of insurance
         reimbursed: insurance payouts, s_i x own (SI1; zero otherwise)
+
+    Risk-averse markets (flood_model_CRRA) provide their own method, with
+    contents damages over flood states (it calls household_damages_rn for
+    the rest).
     """
+    if hasattr(mk, "household_damages"):  # risk aversion (flood_model_CRRA)
+        return mk.household_damages(outputs)
+    return household_damages_rn(mk, outputs)
+
+
+def household_damages_rn(mk, outputs):
+    """household_damages for risk-neutral households."""
     p, sel = mk.p, mk.sel
     d = {n: v[sel] for n, v in mk.damages["expected"].items()}
     alpha, beta, q0 = p["alpha"], p["beta"], p["q0"]
@@ -151,6 +162,8 @@ def ex_post(mk, outputs):
     for equivalent variations); and rdp_topup, (solver cells,) the ex-post
     floor top-up per RDP household (rands a year; 0 without the floor).
     """
+    if hasattr(mk, "ex_post"):            # risk aversion (flood_model_CRRA)
+        return mk.ex_post(outputs)
     p, sel = mk.p, mk.sel
     alpha, beta, q0 = p["alpha"], p["beta"], p["q0"]
     gamma, v_I = p["fraction_z_dwellings"], p["informal_structure_value"]
@@ -165,7 +178,8 @@ def ex_post(mk, outputs):
     perceived["contents_formal"] = uninsured * mk.dmg["contents_formal"]
     u_eq, hh = outputs["utility"], outputs["households"][:, :, sel]
     shape = hh.shape
-    z, z_post, u, u_post, price = (np.zeros(shape) for _ in range(5))
+    z, z_post, u, u_post, price, price_ante = (np.zeros(shape)
+                                               for _ in range(6))
 
     def borne(rho_c, D, zz):
         """Damages borne at consumption zz (contents rate rho_c, own
@@ -214,6 +228,7 @@ def ex_post(mk, outputs):
             u[h] = np.broadcast_to(u_eq[:, None], shape[1:])
             u_post[h] = u[h] * (z_post[h] / z[h]) ** alpha
             price[h] = 1 + gamma * ra
+            price_ante[h] = 1 + gamma * rp
 
         # RDP owners (group 1): available budget A = ỹ_1 - ρ v_FS
         # + μ Y (R - (ρ + δ) v_I / q_I) for z and own damages, plus the
@@ -253,8 +268,10 @@ def ex_post(mk, outputs):
                                 u_rdp * (z_post_rdp / z_rdp) ** alpha,
                                 z_post_rdp ** alpha * housing)
         price[3, 0] = 1 + gamma * rho_c
+        price_ante[3, 0] = 1 + gamma * mk.dmg["contents_subsidized"]
     return {"households": hh, "z": z, "z_post": z_post, "u": u,
-            "u_post": u_post, "price": price, "rdp_topup": topup}
+            "u_post": u_post, "price": price, "price_ante": price_ante,
+            "rdp_topup": topup}
 
 
 def grid_outputs(mk, outputs):
@@ -287,7 +304,7 @@ def grid_outputs(mk, outputs):
     post = ex_post(mk, outputs)
     grid = {"damages_" + key: full(acc[key])
             for key in ("contents", "structure", "reimbursed")}
-    for key in ("z", "z_post", "u", "u_post", "price"):
+    for key in ("z", "z_post", "u", "u_post", "price", "price_ante"):
         grid["ex_post_" + key] = full(post[key])
 
     # Settlers' damages by number of sandbag levels, same households and z
@@ -304,6 +321,8 @@ def grid_outputs(mk, outputs):
         levels[k, sel] = np.nansum(
             hh * (gamma * d["contents_informal"] * z
                   + d["structure_informal_settlements"] * v_I), 0)
+    if hasattr(mk, "informal_level_damages"):    # risk aversion
+        levels[:, sel] = mk.informal_level_damages(outputs)
     grid["damages_informal_levels"] = levels
     grid["net_income"] = full(mk.y)
     grid["solver_cells"] = sel.astype(float)

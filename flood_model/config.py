@@ -75,10 +75,14 @@ OPTIONS = {
     # uninsured damages; settlers may still buy sandbags at full cost (SP).
     "subsid_insur": 0,
     # PP: public protection (not in main.tex), 0 or 1. Every dwelling, in
-    # every housing type, is protected against every flood type up to
-    # H = param["public_protection_height"]: the water depth falls to
-    # max(d - H, 0), like a raised floor. Free (counterfactual, no cost);
-    # settlers' sandbags (SP) raise their floor further above H
+    # every housing type, is protected against every flood type up to a
+    # height H(x): the water depth falls to max(d - H(x), 0), like a raised
+    # floor. With param["public_protection_return_period"] = T* (default
+    # 100), H(x) is the deepest flood of each type up to the T*-year event
+    # in the current climate (so events up to 1-in-T* years do no damage);
+    # with None, H = param["public_protection_height"] everywhere. It costs
+    # param["public_protection_cost"] a year, financed as set by
+    # "policy_funding". Settlers' sandbags (SP) raise their floor further
     "public_protec": 0,
     # RC: RDP choice (not in main.tex), 0 or 1. Group 1 households offered
     # an RDP unit decline it if their utility there, without renting out
@@ -87,7 +91,20 @@ OPTIONS = {
     # vacant (solver.Markets.set_rdp_occupancy). Requires
     # param["rdp_utility_floor"] False
     "rdp_choice": 0,
+    # LT: funding of the public policies (not in main.tex): the costs of
+    # free sandbags (PS), insurance payouts (SI), the information campaign
+    # that removes risk misperception (RM0, param["information_cost"]) and
+    # public protection (PP, param["public_protection_cost"]) are financed
+    # by 0: lump-sum taxes on TAXED_GROUPS, proportional to their mean
+    # income; 1: a land tax per m2 of developed land paid by formal private
+    # developers (on top of their loss tax; solver._solve_budgets)
+    "policy_funding": 0,
 }
+
+# Consumer price index of South Africa (2010 = 100; IMF IFS via World Bank
+# FP.CPI.TOTL; 2011 also in Data/.../Scenario_inflation_1.csv), to express
+# costs in 2011 rands, the model's year
+CPI = {2011: 104.9955, 2021: 171.60}
 
 PARAM = {
     # Flood-related parameters
@@ -95,6 +112,16 @@ PARAM = {
     "sandbag_course_cost": 25,    # SP: annual cost per level (rands)
     "sandbag_height": 0.15,        # SP: floor elevation per level (m)
     "public_protection_height": 0.45,   # PP: protection height H (m)
+    # PP: protection standard (return period, years): H(x) is the deepest
+    # flood up to that event; None: the fixed height above
+    "public_protection_return_period": 100,
+    # PP: annual cost, 3.2 billion rands of 2021 over 50 years, in 2011
+    # rands (user, 2026-11-27)
+    "public_protection_cost": 3.2e9 / 50 * CPI[2011] / CPI[2021],
+    # RM0 (with AF1): cost of the information campaign that removes risk
+    # misperception, rands per household of the city a year (0.75 a month;
+    # user, 2026-11-27)
+    "information_cost": 0.75 * 12,
     # AF0, RM1: developers' unanticipated structure losses are financed by a
     # lump-sum tax on developers, anticipated ex ante (solver.solve; False
     # in the legacy check)
@@ -178,10 +205,37 @@ INSURED_GROUPS = (0, 1)
 
 
 def simulation_name(options, tag=""):
-    """Output name; "_PP1" and "_RC1" are only appended under public
-    protection and RDP choice, so that names without them are unchanged."""
+    """Output name; "_PP1", "_RC1" and "_LT1" are only appended under public
+    protection, RDP choice and land-tax funding, so that names without them
+    are unchanged."""
     return "simul_AF{agents_anticipate_floods}_CC{climate_change}" \
            "_CO{coastal}_RM{risk_misperc}_SP{self_protec}" \
            "_PS{subsid_protec}_SI{subsid_insur}".format(**options) \
            + ("_PP1" if options.get("public_protec") else "") \
-           + ("_RC1" if options.get("rdp_choice") else "") + tag
+           + ("_RC1" if options.get("rdp_choice") else "") \
+           + ("_LT1" if options.get("policy_funding") else "") + tag
+
+
+# Policy-scenario variants (main.py and output.py, environment variable
+# POLICY_VARIANT): folder under Output/policy_scenarios and option changes
+# (risk_aversion: CRRA households, ../flood_model_CRRA). The main
+# simulations (land_tax) live directly in Output/policy_scenarios, where
+# they were moved by hand (found 2026-12-01); the lump-sum funding variant
+# (base) goes to a sub-folder
+VARIANTS = {
+    "base": ("lump_sum", {}),
+    "land_tax": ("", {"policy_funding": 1}),
+    "climate_change": ("climate_change", {"climate_change": 1}),
+    "climate_change_land_tax": ("climate_change/land_tax",
+                                {"climate_change": 1, "policy_funding": 1}),
+    "risk_aversion": ("risk_aversion", {}),
+    "risk_aversion_land_tax": ("risk_aversion/land_tax",
+                               {"policy_funding": 1}),
+}
+
+
+def variant_folder(variant):
+    """Output/policy_scenarios[/<sub-folder>] of a policy-scenario variant."""
+    sub = VARIANTS[variant][0]
+    base = ROOT / "Output" / "policy_scenarios"
+    return base / sub if sub else base
